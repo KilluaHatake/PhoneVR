@@ -29,6 +29,7 @@ public class SettingsActivity extends AppCompatActivity {
     static final String PREFS = "settings";
 
     static final String KEY_ARCORE_ENABLED = "arcore_enabled";
+    static final String KEY_SEATED_MODE = "seated_mode";
     static final String KEY_FOV_SCALE = "fov_scale";
     static final String KEY_FLOOR_MODE = "floor_mode";
     static final String KEY_UPSCALING_ENABLED = "upscaling_enabled";
@@ -37,6 +38,7 @@ public class SettingsActivity extends AppCompatActivity {
     static final String KEY_LOW_LATENCY_DECODER = "low_latency_decoder";
 
     static final boolean DEFAULT_ARCORE_ENABLED = true;
+    static final boolean DEFAULT_SEATED_MODE = false;
     static final float DEFAULT_FOV_SCALE = 0.8f;
     static final int DEFAULT_FLOOR_MODE = 0;
     static final boolean DEFAULT_UPSCALING_ENABLED = true;
@@ -108,6 +110,7 @@ public class SettingsActivity extends AppCompatActivity {
     private SharedPreferences prefs;
     private TextView fovValue;
     private SwitchCompat arcoreSwitch;
+    private SwitchCompat seatedSwitch;
     private TextView arcoreHint;
     private Spinner floorSpinner;
     private SeekBar passthroughSeek;
@@ -136,6 +139,14 @@ public class SettingsActivity extends AppCompatActivity {
         arcoreHint = findViewById(R.id.settings_arcore_hint);
         arcoreSwitch.setChecked(prefs.getBoolean(KEY_ARCORE_ENABLED, DEFAULT_ARCORE_ENABLED));
         arcoreSwitch.setOnCheckedChangeListener(arcoreListener);
+
+        seatedSwitch = findViewById(R.id.settings_seated_switch);
+        seatedSwitch.setChecked(prefs.getBoolean(KEY_SEATED_MODE, DEFAULT_SEATED_MODE));
+        seatedSwitch.setOnCheckedChangeListener(
+                (button, isChecked) -> {
+                    prefs.edit().putBoolean(KEY_SEATED_MODE, isChecked).apply();
+                    updateFloorSpinner();
+                });
 
         // Field of view slider
         fovValue = findViewById(R.id.settings_fov_value);
@@ -310,7 +321,8 @@ public class SettingsActivity extends AppCompatActivity {
      */
     private void updateFloorSpinner() {
         boolean arcoreInUse = arcoreSwitch.isEnabled() && arcoreSwitch.isChecked();
-        floorSpinner.setEnabled(arcoreInUse);
+        boolean seated = seatedSwitch != null && seatedSwitch.isChecked();
+        floorSpinner.setEnabled(arcoreInUse && !seated);
         // Passthrough takes its camera image from ARCore, so it needs ARCore too.
         passthroughSeek.setEnabled(arcoreInUse);
         passthroughShiftSeek.setEnabled(arcoreInUse);

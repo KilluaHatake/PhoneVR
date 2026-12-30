@@ -35,6 +35,24 @@
             android:text="@string/settings_arcore_hint"
             android:textAppearance="@style/TextAppearance.AppCompat.Caption" />
 
+        <!-- Seated mode (lock height) on / off -->
+        <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/settings_seated_switch"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="@string/settings_seated"
+            android:textAppearance="@style/TextAppearance.AppCompat.Subhead"
+            app:switchPadding="12dp" />
+
+        <TextView
+            android:id="@+id/settings_seated_hint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/settings_seated_hint"
+            android:textAppearance="@style/TextAppearance.AppCompat.Caption" />
+
         <!-- Field of view slider -->
         <TextView
             android:layout_width="match_parent"

@@ -60,6 +60,7 @@ public class ALVRActivity extends AppCompatActivity
     private boolean calibAutoDismissScheduled = false;
     private boolean gyroBiasSavedThisSession = false;
     private boolean arcoreEnabled = false;
+    private boolean seatedMode = false;
 
     private final Runnable calibPollRunnable =
             new Runnable() {
@@ -93,7 +94,8 @@ public class ALVRActivity extends AppCompatActivity
                         }
 
                         boolean yawDone = yawSpan >= 90f;
-                        boolean floorDone = lookedDown && (!arEnabled || floorFound);
+                        boolean floorDone =
+                                seatedMode || (lookedDown && (!arEnabled || floorFound));
                         String text =
                                 (biasReady ? "[✓]" : "[ ]")
                                         + " Hold still briefly (gyro bias)\n"
@@ -105,12 +107,14 @@ public class ALVRActivity extends AppCompatActivity
                                         + String.format(
                                                 " Look left & right (%.0f / 90 deg)\n", yawSpan)
                                         + (floorDone ? "[✓]" : "[ ]")
-                                        + (arEnabled
-                                                ? String.format(
-                                                        " Look down at floor (%d surfaces, %.1f"
-                                                                + " m²)\n",
-                                                        surfaces, area)
-                                                : " Look down at floor\n")
+                                        + (seatedMode
+                                                ? " Seated mode (height locked)\n"
+                                                : (arEnabled
+                                                        ? String.format(
+                                                                " Look down at floor (%d surfaces,"
+                                                                        + " %.1f m²)\n",
+                                                                surfaces, area)
+                                                        : " Look down at floor\n"))
                                         + (lookedUp ? "[✓]" : "[ ]")
                                         + " Look up toward ceiling\n"
                                         + "(Vol +/- or tap to skip)";
@@ -247,6 +251,10 @@ public class ALVRActivity extends AppCompatActivity
         setFloorModeNative(
                 appSettings.getInt(
                         SettingsActivity.KEY_FLOOR_MODE, SettingsActivity.DEFAULT_FLOOR_MODE));
+        this.seatedMode =
+                appSettings.getBoolean(
+                        SettingsActivity.KEY_SEATED_MODE, SettingsActivity.DEFAULT_SEATED_MODE);
+        setSeatedModeNative(this.seatedMode);
         setUpscalingNative(
                 appSettings.getBoolean(
                         SettingsActivity.KEY_UPSCALING_ENABLED,
@@ -552,6 +560,8 @@ public class ALVRActivity extends AppCompatActivity
     private native void setPassthroughNative(float zoom, float shiftDown);
 
     private native void setFloorModeNative(int mode);
+
+    private native void setSeatedModeNative(boolean enabled);
 
     private native void setUpscalingNative(boolean enabled);
 

@@ -251,6 +251,7 @@ struct NativeContext {
     // Settings chosen on the app's Settings screen (the constants above are the defaults).
     float streamFovScale = STREAM_FOV_SCALE;
     int heightMode = ARCORE_HEIGHT_MODE;
+    bool seatedMode = false;
     bool upscalingEnabled = ENABLE_UPSCALING;
     bool qcomLowLatencyDecoder = LOW_LATENCY_DECODER;
     bool androidLowLatencyDecoder = false;  // only set on Android 11+ (see setLowLatencyDecoderNative)
@@ -554,7 +555,11 @@ AlvrPose getPose(uint64_t timestampNs) {
             for (int i = 0; i < 3; i++) {
                 pose.position[i] = CTX.arPosition[i];
             }
-        } else if (ARCORE_USE_POSITION && CTX.arcoreEnabled && CTX.heightMode == 2) {
+            if (CTX.seatedMode) {
+                pose.position[1] = 0.0f;
+            }
+        } else if (ARCORE_USE_POSITION && CTX.arcoreEnabled && CTX.heightMode == 2 &&
+                   !CTX.seatedMode) {
             pose.position[1] = ARCORE_ASSUMED_START_HEIGHT_M;
         } else if (NECK_MODEL_ENABLED && !CTX.arcoreEnabled) {
             float offset[3];
@@ -872,14 +877,16 @@ static void updateARCoreTracking() {
     float headY = raw[5];
     float floorY = 0.0f;
     bool floorKnown = false;
-    if (CTX.heightMode != 0) {
+    if (CTX.seatedMode) {
+        headY = 0.0f;
+    } else if (CTX.heightMode != 0) {
         floorKnown = updateFloorAnchor(&floorY);
     }
-    if (CTX.heightMode == 1) {
+    if (!CTX.seatedMode && CTX.heightMode == 1) {
         if (floorKnown) {
             headY = raw[5] - floorY;
         }
-    } else if (CTX.heightMode == 2) {
+    } else if (!CTX.seatedMode && CTX.heightMode == 2) {
         if (floorKnown) {
             uint64_t blendDtNs = CTX.lastFloorBlendNs != 0 ? nowNs - CTX.lastFloorBlendNs : 0;
             if (blendDtNs > 0 && blendDtNs < ARCORE_MAX_CORRECTION_GAP_NS) {
@@ -1020,6 +1027,15 @@ static void updateARCoreTracking() {
             }
         }
         CTX.arWasTracking = true;
+    }
+    if (CTX.seatedMode) {
+        CTX.arLastFilteredPos[1] = 0.f;
+        float horiz = std::hypot(CTX.arLastFilteredPos[0], CTX.arLastFilteredPos[2]);
+        if (horiz > 0.50f) {
+            float scale = 0.50f / horiz;
+            CTX.arLastFilteredPos[0] *= scale;
+            CTX.arLastFilteredPos[2] *= scale;
+        }
     }
 
     {
@@ -1287,6 +1303,18 @@ Java_viritualisres_phonevr_ALVRActivity_setFloorModeNative(JNIEnv *, jobject, ji
         }
     }
     info("Setting: ARCore floor/height mode %d", CTX.heightMode);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_viritualisres_phonevr_ALVRActivity_setSeatedModeNative(JNIEnv *, jobject, jboolean enabled) {
+    CTX.seatedMode = (bool) enabled;
+    if (CTX.seatedMode) {
+        std::lock_guard<std::mutex> lock(CTX.arMutex);
+        if (CTX.arSession != nullptr && !CTX.arSessionRunning) {
+            configureArPlaneFinding(false);
+        }
+    }
+    info("Setting: seated mode %s", CTX.seatedMode ? "ON (height locked)" : "off");
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -2155,8 +2183,8 @@ Java_viritualisres_phonevr_ALVRActivity_setCalibrationActiveNative(JNIEnv *,
     std::lock_guard<std::mutex> lock(CTX.arMutex);
     if (CTX.arSession != nullptr) {
         if (on) {
-            configureArPlaneFinding(true);
-        } else if (CTX.heightMode == 0) {
+            configureArPlaneFinding(!CTX.seatedMode);
+        } else if (CTX.heightMode == 0 || CTX.seatedMode) {
             configureArPlaneFinding(false);
         }
     }
@@ -2177,7 +2205,7 @@ Java_viritualisres_phonevr_ALVRActivity_getCalibrationStatusNative(JNIEnv *env, 
         out[3] = CTX.calibYawInit ? (CTX.calibMaxYawDeg - CTX.calibMinYawDeg) : 0.f;
         out[4] = CTX.calibLookedDown ? 1.f : 0.f;
         out[5] = CTX.calibLookedUp ? 1.f : 0.f;
-        out[6] = CTX.calibFloorFound ? 1.f : 0.f;
+        out[6] = CTX.seatedMode ? 1.f : (CTX.calibFloorFound ? 1.f : 0.f);
         out[7] = (float) CTX.calibSurfaceCount;
         out[8] = CTX.calibSurfaceArea;
     }
