@@ -52,6 +52,8 @@ public class ALVRActivity extends AppCompatActivity
 
     private GLSurfaceView glView;
     private LinearLayout trackingGuideOverlay;
+    private TextView trackingGuideTitleLeft;
+    private TextView trackingGuideTitleRight;
     private TextView trackingGuideStatusLeft;
     private TextView trackingGuideStatusRight;
     private Button trackingGuideActionLeft;
@@ -93,31 +95,57 @@ public class ALVRActivity extends AppCompatActivity
                                     .apply();
                         }
 
-                        boolean yawDone = yawSpan >= 90f;
-                        boolean floorDone =
-                                seatedMode || (lookedDown && (!arEnabled || floorFound));
-                        String text =
-                                (biasReady ? "[✓]" : "[ ]")
-                                        + " Hold still briefly (gyro bias)\n"
-                                        + (arEnabled
-                                                ? (arTracking ? "[✓]" : "[ ]")
-                                                        + " ARCore lock (move slowly, good light)\n"
-                                                : "[✓] ARCore disabled (3DoF mode)\n")
-                                        + (yawDone ? "[✓]" : "[ ]")
-                                        + String.format(
-                                                " Look left & right (%.0f / 90 deg)\n", yawSpan)
-                                        + (floorDone ? "[✓]" : "[ ]")
-                                        + (seatedMode
-                                                ? " Seated mode (height locked)\n"
-                                                : (arEnabled
-                                                        ? String.format(
-                                                                " Look down at floor (%d surfaces,"
-                                                                        + " %.1f m²)\n",
-                                                                surfaces, area)
-                                                        : " Look down at floor\n"))
-                                        + (lookedUp ? "[✓]" : "[ ]")
-                                        + " Look up toward ceiling\n"
-                                        + "(Vol +/- or tap to skip)";
+                        boolean allDone;
+                        String text;
+                        if (seatedMode) {
+                            boolean yawDone = yawSpan >= 60f;
+                            boolean nodDone = lookedDown && lookedUp;
+                            text =
+                                    (biasReady ? "[✓]" : "[ ]")
+                                            + " Hold still briefly (gyro bias)\n"
+                                            + (arEnabled
+                                                    ? (arTracking ? "[✓]" : "[ ]")
+                                                            + " ARCore lock (move head gently)\n"
+                                                    : "[✓] ARCore disabled (3DoF mode)\n")
+                                            + (yawDone ? "[✓]" : "[ ]")
+                                            + String.format(
+                                                    " Look left & right (%.0f / 60 deg)\n", yawSpan)
+                                            + (nodDone ? "[✓]" : "[ ]")
+                                            + " Nod slightly up & down\n"
+                                            + "Height locked | Recenters when done\n"
+                                            + "(Vol +/- or tap to skip)";
+                            allDone = biasReady && (!arEnabled || arTracking) && yawDone && nodDone;
+                        } else {
+                            boolean yawDone = yawSpan >= 90f;
+                            boolean floorDone = lookedDown && (!arEnabled || floorFound);
+                            text =
+                                    (biasReady ? "[✓]" : "[ ]")
+                                            + " Hold still briefly (gyro bias)\n"
+                                            + (arEnabled
+                                                    ? (arTracking ? "[✓]" : "[ ]")
+                                                            + " ARCore lock (move slowly, good"
+                                                            + " light)\n"
+                                                    : "[✓] ARCore disabled (3DoF mode)\n")
+                                            + (yawDone ? "[✓]" : "[ ]")
+                                            + String.format(
+                                                    " Look left & right (%.0f / 90 deg)\n", yawSpan)
+                                            + (floorDone ? "[✓]" : "[ ]")
+                                            + (arEnabled
+                                                    ? String.format(
+                                                            " Look down at floor (%d surfaces,"
+                                                                    + " %.1f m²)\n",
+                                                            surfaces, area)
+                                                    : " Look down at floor\n")
+                                            + (lookedUp ? "[✓]" : "[ ]")
+                                            + " Look up toward ceiling\n"
+                                            + "(Vol +/- or tap to skip)";
+                            allDone =
+                                    biasReady
+                                            && (!arEnabled || arTracking)
+                                            && yawDone
+                                            && floorDone
+                                            && lookedUp;
+                        }
                         trackingGuideStatusLeft.setText(text);
                         trackingGuideStatusRight.setText(text);
 
@@ -126,12 +154,6 @@ public class ALVRActivity extends AppCompatActivity
                         trackingGuideActionLeft.setText(actionLabel);
                         trackingGuideActionRight.setText(actionLabel);
 
-                        boolean allDone =
-                                biasReady
-                                        && (!arEnabled || arTracking)
-                                        && yawDone
-                                        && floorDone
-                                        && lookedUp;
                         if (allDone && !calibAutoDismissScheduled) {
                             calibAutoDismissScheduled = true;
                             calibHandler.postDelayed(ALVRActivity.this::stopCalibrationGuide, 1500);
@@ -296,6 +318,11 @@ public class ALVRActivity extends AppCompatActivity
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         trackingGuideOverlay = findViewById(R.id.tracking_guide_overlay);
+        trackingGuideTitleLeft = findViewById(R.id.tracking_guide_title_left);
+        trackingGuideTitleRight = findViewById(R.id.tracking_guide_title_right);
+        String guideTitle = this.seatedMode ? "Seated Calibration" : "Standing Calibration";
+        trackingGuideTitleLeft.setText(guideTitle);
+        trackingGuideTitleRight.setText(guideTitle);
         trackingGuideStatusLeft = findViewById(R.id.tracking_guide_status_left);
         trackingGuideStatusRight = findViewById(R.id.tracking_guide_status_right);
         trackingGuideActionLeft = findViewById(R.id.tracking_guide_action_left);

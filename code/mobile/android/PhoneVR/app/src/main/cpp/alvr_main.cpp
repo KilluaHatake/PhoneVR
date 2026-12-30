@@ -99,7 +99,7 @@ const uint64_t ESTIMATED_PREDICTION_OFFSET_NS = 30e6;
 // Note: the Cardboard SDK cannot estimate display time and an heuristic is used instead.
 // Tested on the Oppo Reno 9 A: 50 ms made the streamed picture overshoot when a fast head turn
 // stopped (felt over-sensitive); 30 ms removes that. Candidate for per-phone calibration.
-const uint64_t VSYNC_QUEUE_INTERVAL_NS = 30e6;
+const uint64_t VSYNC_QUEUE_INTERVAL_NS = 15e6;
 
 // Client-side upscaling (ALVR's Snapdragon Game Super Resolution pass). The server streams a
 // smaller picture, the decoder works on that, and the client scales it up to (about) the phone's
@@ -286,6 +286,8 @@ struct NativeContext {
     float calibMaxYawDeg = 0.f;
     bool calibLookedDown = false;
     bool calibLookedUp = false;
+    bool calibNodDown = false;
+    bool calibNodUp = false;
     bool calibFloorFound = false;
     int calibSurfaceCount = 0;
     float calibSurfaceArea = 0.f;
@@ -1879,6 +1881,8 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
         }
         if (p <= -25.f) CTX.calibLookedDown = true;
         if (p >= 20.f) CTX.calibLookedUp = true;
+        if (p <= -10.f) CTX.calibNodDown = true;
+        if (p >= 10.f) CTX.calibNodUp = true;
     }
 
     CardboardEyeTextureDescription viewsDescs[2] = {};
@@ -2176,9 +2180,27 @@ Java_viritualisres_phonevr_ALVRActivity_setCalibrationActiveNative(JNIEnv *,
         CTX.calibMaxYawDeg = 0.f;
         CTX.calibLookedDown = false;
         CTX.calibLookedUp = false;
+        CTX.calibNodDown = false;
+        CTX.calibNodUp = false;
         CTX.calibFloorFound = false;
         CTX.calibSurfaceCount = 0;
         CTX.calibSurfaceArea = 0.f;
+    } else if (CTX.seatedMode) {
+        {
+            std::lock_guard<std::mutex> lock(CTX.arMutex);
+            CTX.arOriginInitialized = false;
+            CTX.arLastFilteredPos[0] = 0.f;
+            CTX.arLastFilteredPos[1] = 0.f;
+            CTX.arLastFilteredPos[2] = 0.f;
+        }
+        {
+            std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+            CTX.arPosition[0] = 0.f;
+            CTX.arPosition[1] = 0.f;
+            CTX.arPosition[2] = 0.f;
+        }
+        CTX.headFilter.recenter();
+        info("Seated calibration complete: origin and heading recentered");
     }
     std::lock_guard<std::mutex> lock(CTX.arMutex);
     if (CTX.arSession != nullptr) {
@@ -2203,8 +2225,8 @@ Java_viritualisres_phonevr_ALVRActivity_getCalibrationStatusNative(JNIEnv *env, 
         std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
         out[2] = (CTX.lastArTrackingState == (int) AR_TRACKING_STATE_TRACKING) ? 1.f : 0.f;
         out[3] = CTX.calibYawInit ? (CTX.calibMaxYawDeg - CTX.calibMinYawDeg) : 0.f;
-        out[4] = CTX.calibLookedDown ? 1.f : 0.f;
-        out[5] = CTX.calibLookedUp ? 1.f : 0.f;
+        out[4] = (CTX.seatedMode ? CTX.calibNodDown : CTX.calibLookedDown) ? 1.f : 0.f;
+        out[5] = (CTX.seatedMode ? CTX.calibNodUp : CTX.calibLookedUp) ? 1.f : 0.f;
         out[6] = CTX.seatedMode ? 1.f : (CTX.calibFloorFound ? 1.f : 0.f);
         out[7] = (float) CTX.calibSurfaceCount;
         out[8] = CTX.calibSurfaceArea;
