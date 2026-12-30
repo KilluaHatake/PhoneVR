@@ -1,6 +1,6 @@
 [submodule "code/mobile/android/PhoneVR/ALVR"]
 	path = code/mobile/android/PhoneVR/ALVR
-	url = https://github.com/righthandpaw/ALVR.git
+	url = https://github.com/KilluaHatake/ALVR.git
 [submodule "code/windows/libs/json"]
 	path = code/common/libs/json
 	url = https://github.com/nlohmann/json
