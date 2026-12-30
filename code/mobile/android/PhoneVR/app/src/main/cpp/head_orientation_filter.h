@@ -165,6 +165,13 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         for (int i = 0; i < 3; i++) out[i] = bias_.b[i];
     }
+    void getGyroRateDps(double out[3]) const {
+        std::lock_guard<std::mutex> lock(m_);
+        constexpr double kRadToDeg = 180.0 / M_PI;
+        out[0] = rateX_ * kRadToDeg;
+        out[1] = rateY_ * kRadToDeg;
+        out[2] = rateZ_ * kRadToDeg;
+    }
     void setGyroBias(double x, double y, double z) {
         std::lock_guard<std::mutex> lock(m_);
         bias_.b[0] = x; bias_.b[1] = y; bias_.b[2] = z;

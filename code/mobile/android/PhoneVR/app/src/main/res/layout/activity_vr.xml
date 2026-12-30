@@ -50,4 +50,40 @@
             android:layout_gravity="end|top"
             android:onClick="showSettings"/>
     </FrameLayout>
+
+    <LinearLayout
+        android:id="@+id/tracking_guide_overlay"
+        android:layout_width="360dp"
+        android:layout_height="wrap_content"
+        android:layout_centerHorizontal="true"
+        android:layout_alignParentTop="true"
+        android:layout_marginTop="16dp"
+        android:background="#CC121212"
+        android:orientation="vertical"
+        android:padding="14dp"
+        android:visibility="gone">
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="Tracking Calibration"
+            android:textColor="#FFFFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+        <TextView
+            android:id="@+id/tracking_guide_status"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="#FFEAEAEA"
+            android:textSize="12sp"
+            android:lineSpacingExtra="2dp"
+            android:text="Initializing..." />
+        <Button
+            android:id="@+id/tracking_guide_action"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="end"
+            android:layout_marginTop="8dp"
+            android:text="Skip" />
+    </LinearLayout>
 </RelativeLayout>

@@ -14,6 +14,8 @@ import android.os.BatteryManager;
 import android.os.Build.VERSION;
 import android.os.Build.VERSION_CODES;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
@@ -22,11 +24,15 @@ import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.LinearLayout;
 import android.widget.PopupMenu;
+import android.widget.TextView;
 import android.widget.Toast;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
+import java.io.File;
 import java.util.Objects;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
@@ -44,6 +50,86 @@ public class ALVRActivity extends AppCompatActivity
     private static final int PERMISSIONS_REQUEST_CODE = 2;
 
     private GLSurfaceView glView;
+    private LinearLayout trackingGuideOverlay;
+    private TextView trackingGuideStatus;
+    private Button trackingGuideAction;
+    private final Handler calibHandler = new Handler(Looper.getMainLooper());
+    private boolean calibAutoDismissScheduled = false;
+    private boolean gyroBiasSavedThisSession = false;
+    private boolean arcoreEnabled = false;
+
+    private final Runnable calibPollRunnable =
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (trackingGuideOverlay == null
+                            || trackingGuideOverlay.getVisibility() != View.VISIBLE) {
+                        return;
+                    }
+                    float[] s = getCalibrationStatusNative();
+                    if (s != null && s.length >= 12) {
+                        boolean biasReady = s[0] > 0.5f;
+                        boolean arEnabled = s[1] > 0.5f;
+                        boolean arTracking = s[2] > 0.5f;
+                        float yawSpan = s[3];
+                        boolean lookedDown = s[4] > 0.5f;
+                        boolean lookedUp = s[5] > 0.5f;
+                        boolean floorFound = s[6] > 0.5f;
+                        int surfaces = (int) s[7];
+                        float area = s[8];
+
+                        if (biasReady && !gyroBiasSavedThisSession) {
+                            gyroBiasSavedThisSession = true;
+                            getSharedPreferences(SettingsActivity.PREFS, MODE_PRIVATE)
+                                    .edit()
+                                    .putBoolean("gyro_bias_saved", true)
+                                    .putFloat("gyro_bias_x", s[9])
+                                    .putFloat("gyro_bias_y", s[10])
+                                    .putFloat("gyro_bias_z", s[11])
+                                    .apply();
+                        }
+
+                        boolean yawDone = yawSpan >= 90f;
+                        boolean floorDone = lookedDown && (!arEnabled || floorFound);
+                        String text =
+                                (biasReady ? "[✓]" : "[ ]")
+                                        + " Hold still briefly (gyro bias)\n"
+                                        + (arEnabled
+                                                ? (arTracking ? "[✓]" : "[ ]")
+                                                        + " ARCore lock (move slowly, good light)\n"
+                                                : "[✓] ARCore disabled (3DoF mode)\n")
+                                        + (yawDone ? "[✓]" : "[ ]")
+                                        + String.format(
+                                                " Look left & right (%.0f / 90 deg)\n", yawSpan)
+                                        + (floorDone ? "[✓]" : "[ ]")
+                                        + (arEnabled
+                                                ? String.format(
+                                                        " Look down at floor (%d surfaces, %.1f"
+                                                                + " m²)\n",
+                                                        surfaces, area)
+                                                : " Look down at floor\n")
+                                        + (lookedUp ? "[✓]" : "[ ]")
+                                        + " Look up toward ceiling";
+                        trackingGuideStatus.setText(text);
+
+                        boolean readyToFinish = biasReady && (!arEnabled || arTracking);
+                        trackingGuideAction.setText(readyToFinish ? "Done" : "Skip");
+
+                        boolean allDone =
+                                biasReady
+                                        && (!arEnabled || arTracking)
+                                        && yawDone
+                                        && floorDone
+                                        && lookedUp;
+                        if (allDone && !calibAutoDismissScheduled) {
+                            calibAutoDismissScheduled = true;
+                            calibHandler.postDelayed(ALVRActivity.this::stopCalibrationGuide, 1500);
+                            return;
+                        }
+                    }
+                    calibHandler.postDelayed(this, 250);
+                }
+            };
 
     private final BatteryMonitor bMonitor = new BatteryMonitor(this);
 
@@ -129,6 +215,17 @@ public class ALVRActivity extends AppCompatActivity
         }
 
         initializeNative(width, height, refreshRates, enableARCore);
+        File extDir = getExternalFilesDir(null);
+        if (extDir != null) {
+            setDiagDirNative(extDir.getAbsolutePath());
+        }
+        if (appSettings.getBoolean("gyro_bias_saved", false)) {
+            setSavedGyroBiasNative(
+                    appSettings.getFloat("gyro_bias_x", 0f),
+                    appSettings.getFloat("gyro_bias_y", 0f),
+                    appSettings.getFloat("gyro_bias_z", 0f));
+        }
+        this.arcoreEnabled = enableARCore;
         setDisplayRotationNative(display.getRotation());
         setPassthroughNative(
                 appSettings.getFloat(
@@ -182,6 +279,14 @@ public class ALVRActivity extends AppCompatActivity
 
         // Prevents screen from dimming/locking.
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+
+        trackingGuideOverlay = findViewById(R.id.tracking_guide_overlay);
+        trackingGuideStatus = findViewById(R.id.tracking_guide_status);
+        trackingGuideAction = findViewById(R.id.tracking_guide_action);
+        trackingGuideAction.setOnClickListener(v -> stopCalibrationGuide());
+        if (this.arcoreEnabled) {
+            startCalibrationGuide();
+        }
     }
 
     @Override
@@ -194,6 +299,7 @@ public class ALVRActivity extends AppCompatActivity
     protected void onPause() {
         super.onPause();
         Log.d(TAG, "Pausing ALVR Activity");
+        calibHandler.removeCallbacksAndMessages(null);
         glView.onPause();
         pauseNative();
         bMonitor.stopMonitoring(this);
@@ -220,6 +326,7 @@ public class ALVRActivity extends AppCompatActivity
     protected void onDestroy() {
         super.onDestroy();
         Log.d(TAG, "Destroying ALVR Activity");
+        calibHandler.removeCallbacksAndMessages(null);
         destroyNative();
     }
 
@@ -270,10 +377,33 @@ public class ALVRActivity extends AppCompatActivity
         popup.show();
     }
 
+    private void startCalibrationGuide() {
+        if (trackingGuideOverlay == null) {
+            return;
+        }
+        calibAutoDismissScheduled = false;
+        calibHandler.removeCallbacksAndMessages(null);
+        setCalibrationActiveNative(true);
+        trackingGuideOverlay.setVisibility(View.VISIBLE);
+        calibHandler.post(calibPollRunnable);
+    }
+
+    private void stopCalibrationGuide() {
+        calibHandler.removeCallbacksAndMessages(null);
+        calibAutoDismissScheduled = false;
+        if (trackingGuideOverlay != null) {
+            trackingGuideOverlay.setVisibility(View.GONE);
+        }
+        setCalibrationActiveNative(false);
+    }
+
     @Override
     public boolean onMenuItemClick(MenuItem item) {
         if (item.getItemId() == R.id.switch_viewer) {
             switchViewerNative();
+            return true;
+        } else if (item.getItemId() == R.id.calibrate_tracking) {
+            startCalibrationGuide();
             return true;
         } else if (item.getItemId() == R.id.switch_server) {
             // remove alvr_server prefs
@@ -305,7 +435,7 @@ public class ALVRActivity extends AppCompatActivity
     public void onRequestPermissionsResult(
             int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (!isReadExternalStorageEnabled()) {
+        if (VERSION.SDK_INT < VERSION_CODES.Q && !isReadExternalStorageEnabled()) {
             Toast.makeText(this, R.string.read_storage_permission, Toast.LENGTH_LONG).show();
             if (!ActivityCompat.shouldShowRequestPermissionRationale(
                     this, Manifest.permission.READ_EXTERNAL_STORAGE)) {
@@ -420,4 +550,12 @@ public class ALVRActivity extends AppCompatActivity
     private native void switchViewerNative();
 
     private native void sendBatteryLevel(float level, boolean plugged);
+
+    private native void setDiagDirNative(String dirPath);
+
+    private native void setSavedGyroBiasNative(float bx, float by, float bz);
+
+    private native void setCalibrationActiveNative(boolean active);
+
+    private native float[] getCalibrationStatusNative();
 }

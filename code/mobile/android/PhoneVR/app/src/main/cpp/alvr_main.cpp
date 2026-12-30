@@ -6,7 +6,9 @@
 #include <EGL/egl.h>
 #include <algorithm>
 #include <android/log.h>
+#include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <jni.h>
@@ -267,6 +269,25 @@ struct NativeContext {
     bool arOriginInitialized = false;
     float arOriginOffset[3] = {0.f, 0.f, 0.f};
     float arLastFilteredPos[3] = {0.f, 0.f, 0.f};
+    // Diagnostic CSV telemetry (guarded by diagMutex).
+    std::mutex diagMutex;
+    FILE *diagFile = nullptr;
+    int diagLinesSinceFlush = 0;
+    int64_t diagStartNs = 0;
+    // Calibration guide state (guarded by poseMutex except calibrationActive).
+    std::atomic<bool> calibrationActive{false};
+    int lastArTrackingState = -1;
+    float lastArYawDeg = 0.f;
+    bool calibYawInit = false;
+    float calibPrevYawDeg = 0.f;
+    float calibUnwrappedYawDeg = 0.f;
+    float calibMinYawDeg = 0.f;
+    float calibMaxYawDeg = 0.f;
+    bool calibLookedDown = false;
+    bool calibLookedUp = false;
+    bool calibFloorFound = false;
+    int calibSurfaceCount = 0;
+    float calibSurfaceArea = 0.f;
     GLuint arTexture = 0;  // GL_TEXTURE_EXTERNAL_OES: ARCore writes the camera image into it
     std::mutex arMutex;
     // Camera image for passthrough (render thread only).
@@ -414,6 +435,39 @@ static AlvrQuat normalizeQuat(AlvrQuat q) {
 static float quatAngleDegrees(const AlvrQuat &q) {
     float w = std::clamp(std::abs(q.w), 0.0f, 1.0f);
     return 2.0f * std::acos(w) * 180.0f / (float) M_PI;
+}
+
+static void quatToYawPitchRollDeg(const AlvrQuat &q,
+                                  float &yawDeg,
+                                  float &pitchDeg,
+                                  float &rollDeg) {
+    float fx = -2.f * (q.x * q.z + q.w * q.y);
+    float fy = -2.f * (q.y * q.z - q.w * q.x);
+    float fz = -(1.f - 2.f * (q.x * q.x + q.y * q.y));
+    yawDeg = std::atan2(-fx, -fz) * 180.f / (float) M_PI;
+    pitchDeg = std::asin(std::clamp(fy, -1.f, 1.f)) * 180.f / (float) M_PI;
+    float ry = 2.f * (q.x * q.y + q.w * q.z);
+    float uy = 1.f - 2.f * (q.x * q.x + q.z * q.z);
+    rollDeg = std::atan2(ry, uy) * 180.f / (float) M_PI;
+}
+
+static void configureArPlaneFinding(bool enablePlanes) {
+    if (CTX.arSession == nullptr) {
+        return;
+    }
+    ArConfig *arConfig = nullptr;
+    ArConfig_create(CTX.arSession, &arConfig);
+    ArConfig_setDepthMode(CTX.arSession, arConfig, AR_DEPTH_MODE_DISABLED);
+    ArConfig_setLightEstimationMode(CTX.arSession, arConfig, AR_LIGHT_ESTIMATION_MODE_DISABLED);
+    ArConfig_setPlaneFindingMode(
+        CTX.arSession,
+        arConfig,
+        enablePlanes ? AR_PLANE_FINDING_MODE_HORIZONTAL_AND_VERTICAL
+                     : AR_PLANE_FINDING_MODE_DISABLED);
+    ArConfig_setCloudAnchorMode(CTX.arSession, arConfig, AR_CLOUD_ANCHOR_MODE_DISABLED);
+    ArConfig_setUpdateMode(CTX.arSession, arConfig, AR_UPDATE_MODE_LATEST_CAMERA_IMAGE);
+    ArSession_configure(CTX.arSession, arConfig);
+    ArConfig_destroy(arConfig);
 }
 
 // Wraps an angle to the range [-pi, pi].
@@ -789,6 +843,10 @@ static void updateARCoreTracking() {
 
     ArTrackingState trackingState;
     ArCamera_getTrackingState(CTX.arSession, arCamera, &trackingState);
+    {
+        std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+        CTX.lastArTrackingState = (int) trackingState;
+    }
 
     if (trackingState != AR_TRACKING_STATE_TRACKING) {
         // Not tracking: keep the last known position and correction.
@@ -844,6 +902,61 @@ static void updateARCoreTracking() {
     AlvrQuat arcoreOrientation = normalizeQuat(AlvrQuat{raw[0], raw[1], raw[2], raw[3]});
     AlvrQuat arcoreInCardboard =
         normalizeQuat(quatMultiply(arcoreOrientation, quatInverse(ARCORE_TO_CARDBOARD)));
+
+    float arYawDeg = 0.f, arPitchDeg = 0.f, arRollDeg = 0.f;
+    quatToYawPitchRollDeg(arcoreInCardboard, arYawDeg, arPitchDeg, arRollDeg);
+    {
+        std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+        CTX.lastArYawDeg = arYawDeg;
+    }
+
+    if (CTX.calibrationActive.load()) {
+        ArTrackableList *allPlanes = nullptr;
+        ArTrackableList_create(CTX.arSession, &allPlanes);
+        ArSession_getAllTrackables(CTX.arSession, AR_TRACKABLE_PLANE, allPlanes);
+        int32_t planeCount = 0;
+        ArTrackableList_getSize(CTX.arSession, allPlanes, &planeCount);
+        int trackedCount = 0;
+        float totalArea = 0.f;
+        bool foundFloor = false;
+        for (int32_t i = 0; i < planeCount; i++) {
+            ArTrackable *trackable = nullptr;
+            ArTrackableList_acquireItem(CTX.arSession, allPlanes, i, &trackable);
+            if (trackable == nullptr) {
+                continue;
+            }
+            ArTrackingState ps;
+            ArTrackable_getTrackingState(CTX.arSession, trackable, &ps);
+            if (ps == AR_TRACKING_STATE_TRACKING) {
+                trackedCount++;
+                ArPlane *plane = ArAsPlane(trackable);
+                float extX = 0.f, extZ = 0.f;
+                ArPlane_getExtentX(CTX.arSession, plane, &extX);
+                ArPlane_getExtentZ(CTX.arSession, plane, &extZ);
+                float area = extX * extZ;
+                totalArea += area;
+                ArPlaneType pType;
+                ArPlane_getType(CTX.arSession, plane, &pType);
+                if (pType == AR_PLANE_HORIZONTAL_UPWARD_FACING && area >= 0.5f) {
+                    ArPose *pp = nullptr;
+                    ArPose_create(CTX.arSession, nullptr, &pp);
+                    ArPlane_getCenterPose(CTX.arSession, plane, pp);
+                    float pRaw[7] = {};
+                    ArPose_getPoseRaw(CTX.arSession, pp, pRaw);
+                    ArPose_destroy(pp);
+                    if (raw[5] - pRaw[5] >= 0.9f) {
+                        foundFloor = true;
+                    }
+                }
+            }
+            ArTrackable_release(trackable);
+        }
+        ArTrackableList_destroy(allPlanes);
+        std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+        CTX.calibSurfaceCount = trackedCount;
+        CTX.calibSurfaceArea = totalArea;
+        CTX.calibFloorFound |= foundFloor;
+    }
 
     // The rotation, in world space, that takes Cardboard's orientation onto ARCore's. Both sensors
     // know which way is down, so this is (nearly) a pure rotation about the vertical: the yaw
@@ -1170,16 +1283,7 @@ Java_viritualisres_phonevr_ALVRActivity_setFloorModeNative(JNIEnv *, jobject, ji
     if (CTX.heightMode == 0) {
         std::lock_guard<std::mutex> lock(CTX.arMutex);
         if (CTX.arSession != nullptr && !CTX.arSessionRunning) {
-            ArConfig *arConfig = nullptr;
-            ArConfig_create(CTX.arSession, &arConfig);
-            ArConfig_setDepthMode(CTX.arSession, arConfig, AR_DEPTH_MODE_DISABLED);
-            ArConfig_setLightEstimationMode(
-                CTX.arSession, arConfig, AR_LIGHT_ESTIMATION_MODE_DISABLED);
-            ArConfig_setPlaneFindingMode(CTX.arSession, arConfig, AR_PLANE_FINDING_MODE_DISABLED);
-            ArConfig_setCloudAnchorMode(CTX.arSession, arConfig, AR_CLOUD_ANCHOR_MODE_DISABLED);
-            ArConfig_setUpdateMode(CTX.arSession, arConfig, AR_UPDATE_MODE_LATEST_CAMERA_IMAGE);
-            ArSession_configure(CTX.arSession, arConfig);
-            ArConfig_destroy(arConfig);
+            configureArPlaneFinding(false);
         }
     }
     info("Setting: ARCore floor/height mode %d", CTX.heightMode);
@@ -1206,6 +1310,15 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_destro
                                                                                         jobject) {
     alvr_destroy_opengl();
     alvr_destroy();
+
+    {
+        std::lock_guard<std::mutex> lock(CTX.diagMutex);
+        if (CTX.diagFile != nullptr) {
+            fflush(CTX.diagFile);
+            fclose(CTX.diagFile);
+            CTX.diagFile = nullptr;
+        }
+    }
 
     CTX.headSensors.stop();
     CardboardHeadTracker_destroy(CTX.headTracker);
@@ -1272,6 +1385,14 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_pauseN
 
     if (CTX.running) {
         CTX.running = false;
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(CTX.diagMutex);
+        if (CTX.diagFile != nullptr) {
+            fflush(CTX.diagFile);
+            CTX.diagLinesSinceFlush = 0;
+        }
     }
 
     CardboardHeadTracker_pause(CTX.headTracker);
@@ -1702,7 +1823,35 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
     EGLCHK("after event loop");
 
     // Update ARCore on the render thread; getPose() then uses its position and correction.
+    if (CTX.calibrationActive.load() && CTX.arcoreEnabled && CTX.arTexture != 0 &&
+        !CTX.arSessionRunning) {
+        startARCoreSession("calibration");
+    }
     updateARCoreTracking();
+
+    if (CTX.calibrationActive.load()) {
+        AlvrQuat orient = cardboardOrientationAt(GetBootTimeNano());
+        float y = 0.f, p = 0.f, r = 0.f;
+        quatToYawPitchRollDeg(orient, y, p, r);
+        std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+        if (!CTX.calibYawInit) {
+            CTX.calibYawInit = true;
+            CTX.calibPrevYawDeg = y;
+            CTX.calibUnwrappedYawDeg = 0.f;
+            CTX.calibMinYawDeg = 0.f;
+            CTX.calibMaxYawDeg = 0.f;
+        } else {
+            float d = y - CTX.calibPrevYawDeg;
+            while (d > 180.f) d -= 360.f;
+            while (d < -180.f) d += 360.f;
+            CTX.calibPrevYawDeg = y;
+            CTX.calibUnwrappedYawDeg += d;
+            CTX.calibMinYawDeg = std::min(CTX.calibMinYawDeg, CTX.calibUnwrappedYawDeg);
+            CTX.calibMaxYawDeg = std::max(CTX.calibMaxYawDeg, CTX.calibUnwrappedYawDeg);
+        }
+        if (p <= -25.f) CTX.calibLookedDown = true;
+        if (p >= 20.f) CTX.calibLookedUp = true;
+    }
 
     CardboardEyeTextureDescription viewsDescs[2] = {};
     for (auto &viewsDesc : viewsDescs) {
@@ -1777,6 +1926,66 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
         ALVR_GL_CALL(
             alvr_render_stream_opengl(streamHardwareBuffer, streamViewParams, foveationCenters));
         EGLCHK("after alvr_render_stream_opengl()");
+
+        {
+            std::lock_guard<std::mutex> lock(CTX.diagMutex);
+            if (CTX.diagFile != nullptr) {
+                int64_t nowNs = GetBootTimeNano();
+                double tMs = (double) (nowNs - CTX.diagStartNs) * 1e-6;
+                float ownY = 0.f, ownP = 0.f, ownR = 0.f;
+                float cbY = 0.f, cbP = 0.f, cbR = 0.f;
+                float metaY = 0.f, metaP = 0.f, metaR = 0.f;
+                float currY = 0.f, currP = 0.f, currR = 0.f;
+                quatToYawPitchRollDeg(cardboardOrientationAt(nowNs), ownY, ownP, ownR);
+                quatToYawPitchRollDeg(cardboardTrackerOrientationAt(nowNs), cbY, cbP, cbR);
+                quatToYawPitchRollDeg(
+                    metadata.view_params[0].pose.orientation, metaY, metaP, metaR);
+                quatToYawPitchRollDeg(currentPose.orientation, currY, currP, currR);
+                double gyro[3] = {0.0, 0.0, 0.0};
+                CTX.headFilter.getGyroRateDps(gyro);
+                int arState = -1;
+                float arYaw = 0.f, arX = 0.f, arY = 0.f, arZ = 0.f, yawCorrDeg = 0.f;
+                {
+                    std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+                    arState = CTX.lastArTrackingState;
+                    arYaw = CTX.lastArYawDeg;
+                    arX = CTX.arPosition[0];
+                    arY = CTX.arPosition[1];
+                    arZ = CTX.arPosition[2];
+                    yawCorrDeg = CTX.yawCorrectionRad * 180.f / (float) M_PI;
+                }
+                float reprojDeg = quatAngleDegrees(streamViewParams[0].reprojection_rotation);
+                double frameAgeMs = (double) (nowNs - (int64_t) timestampNs) * 1e-6;
+                fprintf(CTX.diagFile,
+                        "%.2f,1,%d,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%d,%.2f,%.4f,%.4f,"
+                        "%.4f,%.2f,%.2f,%.2f,%.2f,%.2f\n",
+                        tMs,
+                        isNewFrame ? 1 : 0,
+                        ownY,
+                        ownP,
+                        ownR,
+                        cbY,
+                        cbP,
+                        cbR,
+                        gyro[0],
+                        gyro[1],
+                        gyro[2],
+                        arState,
+                        arYaw,
+                        arX,
+                        arY,
+                        arZ,
+                        yawCorrDeg,
+                        metaY,
+                        currY,
+                        reprojDeg,
+                        frameAgeMs);
+                if (++CTX.diagLinesSinceFlush >= 30) {
+                    fflush(CTX.diagFile);
+                    CTX.diagLinesSinceFlush = 0;
+                }
+            }
+        }
 
         // The statistics are per decoded frame, so only report frames that are new.
         if (isNewFrame) {
@@ -1881,4 +2090,104 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
 extern "C" JNIEXPORT void JNICALL
 Java_viritualisres_phonevr_ALVRActivity_switchViewerNative(JNIEnv *, jobject) {
     CardboardQrCode_scanQrCodeAndSaveDeviceParams();
+}
+
+extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_setDiagDirNative(
+    JNIEnv *env, jobject, jstring dirPath) {
+    if (dirPath == nullptr) {
+        return;
+    }
+    const char *dir = env->GetStringUTFChars(dirPath, nullptr);
+    if (dir == nullptr) {
+        return;
+    }
+    std::string base(dir);
+    env->ReleaseStringUTFChars(dirPath, dir);
+
+    std::string curPath = base + "/pvr_diag.csv";
+    std::string prevPath = base + "/pvr_diag_prev.csv";
+
+    std::lock_guard<std::mutex> lock(CTX.diagMutex);
+    if (CTX.diagFile != nullptr) {
+        fflush(CTX.diagFile);
+        fclose(CTX.diagFile);
+        CTX.diagFile = nullptr;
+    }
+    rename(curPath.c_str(), prevPath.c_str());
+    CTX.diagFile = fopen(curPath.c_str(), "w");
+    CTX.diagLinesSinceFlush = 0;
+    CTX.diagStartNs = GetBootTimeNano();
+    if (CTX.diagFile != nullptr) {
+        fprintf(CTX.diagFile,
+                "t_ms,streaming,is_new_frame,own_yaw,own_pitch,own_roll,cb_yaw,cb_pitch,cb_roll,"
+                "gyro_x,gyro_y,gyro_z,ar_state,ar_yaw,ar_x,ar_y,ar_z,yaw_corr,meta_yaw,curr_yaw,"
+                "reproj_deg,frame_age_ms\n");
+        fflush(CTX.diagFile);
+        info("Diag CSV logging to %s", curPath.c_str());
+    }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_setSavedGyroBiasNative(
+    JNIEnv *, jobject, jfloat bx, jfloat by, jfloat bz) {
+    CTX.headFilter.setGyroBias((double) bx, (double) by, (double) bz);
+    info("Restored saved gyro bias: %.5f %.5f %.5f rad/s", bx, by, bz);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_viritualisres_phonevr_ALVRActivity_setCalibrationActiveNative(JNIEnv *,
+                                                                   jobject,
+                                                                   jboolean active) {
+    bool on = (bool) active;
+    CTX.calibrationActive.store(on);
+    if (on) {
+        std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+        CTX.calibYawInit = false;
+        CTX.calibPrevYawDeg = 0.f;
+        CTX.calibUnwrappedYawDeg = 0.f;
+        CTX.calibMinYawDeg = 0.f;
+        CTX.calibMaxYawDeg = 0.f;
+        CTX.calibLookedDown = false;
+        CTX.calibLookedUp = false;
+        CTX.calibFloorFound = false;
+        CTX.calibSurfaceCount = 0;
+        CTX.calibSurfaceArea = 0.f;
+    }
+    std::lock_guard<std::mutex> lock(CTX.arMutex);
+    if (CTX.arSession != nullptr) {
+        if (on) {
+            configureArPlaneFinding(true);
+        } else if (CTX.heightMode == 0) {
+            configureArPlaneFinding(false);
+        }
+    }
+}
+
+extern "C" JNIEXPORT jfloatArray JNICALL
+Java_viritualisres_phonevr_ALVRActivity_getCalibrationStatusNative(JNIEnv *env, jobject) {
+    jfloat out[12] = {};
+    phonevr::HeadOrientationFilter::Diagnostics d = CTX.headFilter.diagnostics();
+    double bias[3] = {0.0, 0.0, 0.0};
+    CTX.headFilter.getGyroBias(bias);
+
+    out[0] = d.biasReady ? 1.f : 0.f;
+    out[1] = CTX.arcoreEnabled ? 1.f : 0.f;
+    {
+        std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
+        out[2] = (CTX.lastArTrackingState == (int) AR_TRACKING_STATE_TRACKING) ? 1.f : 0.f;
+        out[3] = CTX.calibYawInit ? (CTX.calibMaxYawDeg - CTX.calibMinYawDeg) : 0.f;
+        out[4] = CTX.calibLookedDown ? 1.f : 0.f;
+        out[5] = CTX.calibLookedUp ? 1.f : 0.f;
+        out[6] = CTX.calibFloorFound ? 1.f : 0.f;
+        out[7] = (float) CTX.calibSurfaceCount;
+        out[8] = CTX.calibSurfaceArea;
+    }
+    out[9] = (float) bias[0];
+    out[10] = (float) bias[1];
+    out[11] = (float) bias[2];
+
+    jfloatArray arr = env->NewFloatArray(12);
+    if (arr != nullptr) {
+        env->SetFloatArrayRegion(arr, 0, 12, out);
+    }
+    return arr;
 }
