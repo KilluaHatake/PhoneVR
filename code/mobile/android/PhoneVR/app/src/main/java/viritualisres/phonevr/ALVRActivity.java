@@ -20,6 +20,7 @@ import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
+import android.view.KeyEvent;
 import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
@@ -51,8 +52,10 @@ public class ALVRActivity extends AppCompatActivity
 
     private GLSurfaceView glView;
     private LinearLayout trackingGuideOverlay;
-    private TextView trackingGuideStatus;
-    private Button trackingGuideAction;
+    private TextView trackingGuideStatusLeft;
+    private TextView trackingGuideStatusRight;
+    private Button trackingGuideActionLeft;
+    private Button trackingGuideActionRight;
     private final Handler calibHandler = new Handler(Looper.getMainLooper());
     private boolean calibAutoDismissScheduled = false;
     private boolean gyroBiasSavedThisSession = false;
@@ -109,11 +112,15 @@ public class ALVRActivity extends AppCompatActivity
                                                         surfaces, area)
                                                 : " Look down at floor\n")
                                         + (lookedUp ? "[✓]" : "[ ]")
-                                        + " Look up toward ceiling";
-                        trackingGuideStatus.setText(text);
+                                        + " Look up toward ceiling\n"
+                                        + "(Vol +/- or tap to skip)";
+                        trackingGuideStatusLeft.setText(text);
+                        trackingGuideStatusRight.setText(text);
 
                         boolean readyToFinish = biasReady && (!arEnabled || arTracking);
-                        trackingGuideAction.setText(readyToFinish ? "Done" : "Skip");
+                        String actionLabel = readyToFinish ? "Done" : "Skip";
+                        trackingGuideActionLeft.setText(actionLabel);
+                        trackingGuideActionRight.setText(actionLabel);
 
                         boolean allDone =
                                 biasReady
@@ -281,9 +288,12 @@ public class ALVRActivity extends AppCompatActivity
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
 
         trackingGuideOverlay = findViewById(R.id.tracking_guide_overlay);
-        trackingGuideStatus = findViewById(R.id.tracking_guide_status);
-        trackingGuideAction = findViewById(R.id.tracking_guide_action);
-        trackingGuideAction.setOnClickListener(v -> stopCalibrationGuide());
+        trackingGuideStatusLeft = findViewById(R.id.tracking_guide_status_left);
+        trackingGuideStatusRight = findViewById(R.id.tracking_guide_status_right);
+        trackingGuideActionLeft = findViewById(R.id.tracking_guide_action_left);
+        trackingGuideActionRight = findViewById(R.id.tracking_guide_action_right);
+        trackingGuideActionLeft.setOnClickListener(v -> stopCalibrationGuide());
+        trackingGuideActionRight.setOnClickListener(v -> stopCalibrationGuide());
         if (this.arcoreEnabled) {
             startCalibrationGuide();
         }
@@ -395,6 +405,18 @@ public class ALVRActivity extends AppCompatActivity
             trackingGuideOverlay.setVisibility(View.GONE);
         }
         setCalibrationActiveNative(false);
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (trackingGuideOverlay != null
+                && trackingGuideOverlay.getVisibility() == View.VISIBLE
+                && (keyCode == KeyEvent.KEYCODE_VOLUME_UP
+                        || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            stopCalibrationGuide();
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
     }
 
     @Override
