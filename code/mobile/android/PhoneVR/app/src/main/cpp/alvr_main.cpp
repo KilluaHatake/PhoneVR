@@ -22,10 +22,17 @@
 #include "utils.h"
 
 
+#ifdef _DEBUG
 #ifndef LOG
 #define LOG(...) __android_log_print(ANDROID_LOG_INFO, "ALVR_EGLCHK", __VA_ARGS__)
 #endif
 #define EGLCHK(where) LOG("EGLCHK " where " ctx=%p surf=%p", eglGetCurrentContext(), eglGetCurrentSurface(EGL_DRAW))
+#else
+#ifndef LOG
+#define LOG(...) ((void) 0)
+#endif
+#define EGLCHK(where) ((void) 0)
+#endif
 
 struct EglStateGuard {
     EGLDisplay dpy = eglGetCurrentDisplay();
@@ -990,7 +997,7 @@ extern "C" JNIEXPORT jint JNI_OnLoad(JavaVM *vm, void *) {
 }
 
 extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_initializeNative(
-    JNIEnv *env, jobject obj, jint screenWidth, jint screenHeight, jfloat refreshRate,jboolean enableARCore) {
+    JNIEnv *env, jobject obj, jint screenWidth, jint screenHeight, jfloatArray refreshRates, jboolean enableARCore) {
     CTX.javaContext = env->NewGlobalRef(obj);
     info("initializeNative: enableARCore=%d", (int) enableARCore);
 
@@ -1002,19 +1009,29 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_initia
 
     alvr_initialize_android_context((void *) CTX.javaVm, (void *) CTX.javaContext);
 
-    static float refreshRatesBuffer[1];
-    refreshRatesBuffer[0] = refreshRate;
+    static std::vector<float> refreshRatesBuffer;
+    refreshRatesBuffer.clear();
+    if (refreshRates != nullptr) {
+        jsize count = env->GetArrayLength(refreshRates);
+        if (count > 0) {
+            refreshRatesBuffer.resize((size_t) count);
+            env->GetFloatArrayRegion(refreshRates, 0, count, refreshRatesBuffer.data());
+        }
+    }
+    if (refreshRatesBuffer.empty()) {
+        refreshRatesBuffer.push_back(60.0f);
+    }
 
     AlvrClientCapabilities caps = {};
     caps.default_view_width = viewWidth;
     caps.default_view_height = viewHeight;
     caps.max_view_width = viewWidth;
     caps.max_view_height = viewHeight;
-    caps.refresh_rates = refreshRatesBuffer;
-    caps.refresh_rates_count = 1;
+    caps.refresh_rates = refreshRatesBuffer.data();
+    caps.refresh_rates_count = (uint64_t) refreshRatesBuffer.size();
     caps.foveated_encoding = false;
     caps.encoder_high_profile = true;
-    caps.encoder_10_bits = false;
+    caps.encoder_10_bits = true;
     caps.encoder_av1 = false;
     caps.prefer_10bit = false;
     caps.preferred_encoding_gamma = 1.0;
@@ -1398,6 +1415,30 @@ extern "C" JNIEXPORT void JNICALL Java_viritualisres_phonevr_ALVRActivity_render
                  started.encoding_gamma,
                  started.enable_hdr,
                  started.enable_foveated_encoding);
+
+            if (started.refresh_rate_hint > 0.0f && CTX.javaVm != nullptr &&
+                CTX.javaContext != nullptr) {
+                JNIEnv *env = nullptr;
+                bool attached = false;
+                if (CTX.javaVm->GetEnv((void **) &env, JNI_VERSION_1_6) == JNI_EDETACHED) {
+                    if (CTX.javaVm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
+                        attached = true;
+                    }
+                }
+                if (env != nullptr) {
+                    jclass cls = env->GetObjectClass(CTX.javaContext);
+                    if (cls != nullptr) {
+                        jmethodID mid = env->GetMethodID(cls, "setPreferredRefreshRate", "(F)V");
+                        if (mid != nullptr) {
+                            env->CallVoidMethod(CTX.javaContext, mid, started.refresh_rate_hint);
+                        }
+                        env->DeleteLocalRef(cls);
+                    }
+                    if (attached) {
+                        CTX.javaVm->DetachCurrentThread();
+                    }
+                }
+            }
 
             // v21 delivers the negotiated foveation params directly in the event - no more
             // manual settings-JSON parsing needed here (settings.video.foveated_encoding, as

@@ -95,15 +95,23 @@ public class ALVRActivity extends AppCompatActivity
         super.onCreate(savedInstance);
         Log.d(TAG, "onCreate ALVRActivity");
 
+        // Render into the display cutout area so the stereo center is physically centered.
+        if (VERSION.SDK_INT >= VERSION_CODES.P) {
+            WindowManager.LayoutParams cutoutLayout = getWindow().getAttributes();
+            cutoutLayout.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(cutoutLayout);
+        }
+
+        Display display = getWindowManager().getDefaultDisplay();
         DisplayMetrics displayMetrics = new DisplayMetrics();
-        getWindowManager().getDefaultDisplay().getMetrics(displayMetrics);
+        display.getRealMetrics(displayMetrics);
         int width = displayMetrics.widthPixels;
         int height = displayMetrics.heightPixels;
 
-        // get refresh rate of the device
-        Display display = getWindowManager().getDefaultDisplay();
-        float refreshRate = display.getRefreshRate();
-        Log.i(TAG, "Refresh rate: " + refreshRate);
+        // Collect all supported refresh rates so ALVR can negotiate a matching fixed rate.
+        float[] refreshRates = getSupportedRefreshRates(display);
+        Log.i(TAG, "Current refresh rate: " + display.getRefreshRate());
 
         // Options chosen on the Settings screen (InitActivity -> Settings).
         SharedPreferences appSettings = getSharedPreferences(SettingsActivity.PREFS, MODE_PRIVATE);
@@ -120,7 +128,7 @@ public class ALVRActivity extends AppCompatActivity
             Log.i(TAG, "ARCore is not available on this phone; using rotation-only tracking");
         }
 
-        initializeNative(width, height, refreshRate, enableARCore);
+        initializeNative(width, height, refreshRates, enableARCore);
         setDisplayRotationNative(display.getRotation());
         setPassthroughNative(
                 appSettings.getFloat(
@@ -324,8 +332,66 @@ public class ALVRActivity extends AppCompatActivity
                                 | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
 
+    private float[] getSupportedRefreshRates(Display display) {
+        if (VERSION.SDK_INT >= VERSION_CODES.M) {
+            Display.Mode[] modes = display.getSupportedModes();
+            if (modes != null && modes.length > 0) {
+                java.util.ArrayList<Float> rates = new java.util.ArrayList<>();
+                for (Display.Mode mode : modes) {
+                    float rate = mode.getRefreshRate();
+                    boolean exists = false;
+                    for (float existing : rates) {
+                        if (Math.abs(existing - rate) < 0.5f) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists) {
+                        rates.add(rate);
+                    }
+                }
+                if (!rates.isEmpty()) {
+                    float[] result = new float[rates.size()];
+                    for (int i = 0; i < rates.size(); i++) {
+                        result[i] = rates.get(i);
+                    }
+                    return result;
+                }
+            }
+        }
+        return new float[] {display.getRefreshRate()};
+    }
+
+    public void setPreferredRefreshRate(float targetFps) {
+        runOnUiThread(
+                () -> {
+                    WindowManager.LayoutParams layout = getWindow().getAttributes();
+                    layout.preferredRefreshRate = targetFps;
+                    if (VERSION.SDK_INT >= VERSION_CODES.M) {
+                        Display display = getWindowManager().getDefaultDisplay();
+                        Display.Mode current = display.getMode();
+                        Display.Mode bestMode = null;
+                        float bestDiff = 2.0f;
+                        for (Display.Mode mode : display.getSupportedModes()) {
+                            if (mode.getPhysicalWidth() == current.getPhysicalWidth()
+                                    && mode.getPhysicalHeight() == current.getPhysicalHeight()) {
+                                float diff = Math.abs(mode.getRefreshRate() - targetFps);
+                                if (diff < bestDiff) {
+                                    bestDiff = diff;
+                                    bestMode = mode;
+                                }
+                            }
+                        }
+                        if (bestMode != null) {
+                            layout.preferredDisplayModeId = bestMode.getModeId();
+                        }
+                    }
+                    getWindow().setAttributes(layout);
+                });
+    }
+
     private native void initializeNative(
-            int screenWidth, int screenHeight, float screenRefreshRate, boolean enableARCore);
+            int screenWidth, int screenHeight, float[] screenRefreshRates, boolean enableARCore);
 
     private native void setStreamFovScaleNative(float scale);
 
