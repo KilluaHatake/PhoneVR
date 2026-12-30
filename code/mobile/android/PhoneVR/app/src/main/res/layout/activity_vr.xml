@@ -51,72 +51,74 @@
             android:onClick="showSettings"/>
     </FrameLayout>
 
-    <LinearLayout
+    <RelativeLayout
         android:id="@+id/tracking_guide_overlay"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_centerHorizontal="true"
-        android:layout_alignParentBottom="true"
-        android:layout_marginBottom="10mm"
-        android:gravity="center"
-        android:orientation="horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clickable="true"
+        android:focusable="true"
         android:visibility="gone">
         <LinearLayout
-            android:id="@+id/tracking_guide_card_left"
-            android:layout_width="38mm"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="#99101010"
-            android:clickable="true"
-            android:focusable="true"
-            android:orientation="vertical"
-            android:padding="6dp">
-            <TextView
-                android:id="@+id/tracking_guide_title_left"
-                android:layout_width="match_parent"
+            android:layout_centerHorizontal="true"
+            android:layout_alignParentBottom="true"
+            android:layout_marginBottom="10mm"
+            android:gravity="center"
+            android:orientation="horizontal">
+            <LinearLayout
+                android:id="@+id/tracking_guide_card_left"
+                android:layout_width="38mm"
                 android:layout_height="wrap_content"
-                android:text="Tracking Calibration"
-                android:textColor="#FFFFFFFF"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-            <TextView
-                android:id="@+id/tracking_guide_status_left"
-                android:layout_width="match_parent"
+                android:background="#99101010"
+                android:orientation="vertical"
+                android:padding="6dp">
+                <TextView
+                    android:id="@+id/tracking_guide_title_left"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Tracking Calibration"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/tracking_guide_status_left"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingExtra="1dp"
+                    android:text="Initializing..."
+                    android:textColor="#FFEAEAEA"
+                    android:textSize="8.5sp" />
+            </LinearLayout>
+            <View
+                android:layout_width="25mm"
+                android:layout_height="1dp" />
+            <LinearLayout
+                android:id="@+id/tracking_guide_card_right"
+                android:layout_width="38mm"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:lineSpacingExtra="1dp"
-                android:text="Initializing..."
-                android:textColor="#FFEAEAEA"
-                android:textSize="8.5sp" />
+                android:background="#99101010"
+                android:orientation="vertical"
+                android:padding="6dp">
+                <TextView
+                    android:id="@+id/tracking_guide_title_right"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Tracking Calibration"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+                <TextView
+                    android:id="@+id/tracking_guide_status_right"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:lineSpacingExtra="1dp"
+                    android:text="Initializing..."
+                    android:textColor="#FFEAEAEA"
+                    android:textSize="8.5sp" />
+            </LinearLayout>
         </LinearLayout>
-        <View
-            android:layout_width="25mm"
-            android:layout_height="1dp" />
-        <LinearLayout
-            android:id="@+id/tracking_guide_card_right"
-            android:layout_width="38mm"
-            android:layout_height="wrap_content"
-            android:background="#99101010"
-            android:clickable="true"
-            android:focusable="true"
-            android:orientation="vertical"
-            android:padding="6dp">
-            <TextView
-                android:id="@+id/tracking_guide_title_right"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Tracking Calibration"
-                android:textColor="#FFFFFFFF"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-            <TextView
-                android:id="@+id/tracking_guide_status_right"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:lineSpacingExtra="1dp"
-                android:text="Initializing..."
-                android:textColor="#FFEAEAEA"
-                android:textSize="8.5sp" />
-        </LinearLayout>
-    </LinearLayout>
+    </RelativeLayout>
 </RelativeLayout>

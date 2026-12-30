@@ -20,12 +20,10 @@ import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
-import android.view.KeyEvent;
 import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -50,13 +48,11 @@ public class ALVRActivity extends AppCompatActivity
     private static final int PERMISSIONS_REQUEST_CODE = 2;
 
     private GLSurfaceView glView;
-    private LinearLayout trackingGuideOverlay;
+    private View trackingGuideOverlay;
     private TextView trackingGuideTitleLeft;
     private TextView trackingGuideTitleRight;
     private TextView trackingGuideStatusLeft;
     private TextView trackingGuideStatusRight;
-    private View trackingGuideCardLeft;
-    private View trackingGuideCardRight;
     private final Handler calibHandler = new Handler(Looper.getMainLooper());
     private boolean calibAutoDismissScheduled = false;
     private boolean gyroBiasSavedThisSession = false;
@@ -76,7 +72,7 @@ public class ALVRActivity extends AppCompatActivity
                         String text =
                                 "Place phone in headset...\nStarting in "
                                         + calibCountdownSec
-                                        + "s\nVol +/- or tap to skip";
+                                        + "s\nTap anywhere to skip";
                         trackingGuideStatusLeft.setText(text);
                         trackingGuideStatusRight.setText(text);
                         calibCountdownSec--;
@@ -139,7 +135,7 @@ public class ALVRActivity extends AppCompatActivity
                                             + " Nod up & down\n"
                                             + (allDone
                                                     ? "Done! Closing..."
-                                                    : "Vol +/- or tap to close");
+                                                    : "Tap anywhere to close");
                         } else {
                             boolean yawDone = yawSpan >= 90f;
                             boolean floorDone = lookedDown && (!arEnabled || floorFound);
@@ -171,7 +167,7 @@ public class ALVRActivity extends AppCompatActivity
                                             + " Look up at ceiling\n"
                                             + (allDone
                                                     ? "Done! Closing..."
-                                                    : "Vol +/- or tap to close");
+                                                    : "Tap anywhere to close");
                         }
                         trackingGuideStatusLeft.setText(text);
                         trackingGuideStatusRight.setText(text);
@@ -347,10 +343,7 @@ public class ALVRActivity extends AppCompatActivity
         trackingGuideTitleRight.setText(guideTitle);
         trackingGuideStatusLeft = findViewById(R.id.tracking_guide_status_left);
         trackingGuideStatusRight = findViewById(R.id.tracking_guide_status_right);
-        trackingGuideCardLeft = findViewById(R.id.tracking_guide_card_left);
-        trackingGuideCardRight = findViewById(R.id.tracking_guide_card_right);
-        trackingGuideCardLeft.setOnClickListener(v -> stopCalibrationGuide());
-        trackingGuideCardRight.setOnClickListener(v -> stopCalibrationGuide());
+        trackingGuideOverlay.setOnClickListener(v -> stopCalibrationGuide());
         if (this.arcoreEnabled && !appSettings.getBoolean("tracking_calibrated", false)) {
             startCalibrationGuide();
         }
@@ -467,18 +460,6 @@ public class ALVRActivity extends AppCompatActivity
                 .putBoolean("tracking_calibrated", true)
                 .apply();
         setCalibrationActiveNative(false);
-    }
-
-    @Override
-    public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (trackingGuideOverlay != null
-                && trackingGuideOverlay.getVisibility() == View.VISIBLE
-                && (keyCode == KeyEvent.KEYCODE_VOLUME_UP
-                        || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
-            stopCalibrationGuide();
-            return true;
-        }
-        return super.onKeyDown(keyCode, event);
     }
 
     @Override
