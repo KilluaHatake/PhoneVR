@@ -62,6 +62,31 @@ public class ALVRActivity extends AppCompatActivity
     private boolean gyroBiasSavedThisSession = false;
     private boolean arcoreEnabled = false;
     private boolean seatedMode = false;
+    private int calibCountdownSec = 0;
+
+    private final Runnable calibCountdownRunnable =
+            new Runnable() {
+                @Override
+                public void run() {
+                    if (trackingGuideOverlay == null
+                            || trackingGuideOverlay.getVisibility() != View.VISIBLE) {
+                        return;
+                    }
+                    if (calibCountdownSec > 0) {
+                        String text =
+                                "Place phone in headset...\nStarting in "
+                                        + calibCountdownSec
+                                        + "s\nVol +/- or tap to skip";
+                        trackingGuideStatusLeft.setText(text);
+                        trackingGuideStatusRight.setText(text);
+                        calibCountdownSec--;
+                        calibHandler.postDelayed(this, 1000);
+                    } else {
+                        setCalibrationActiveNative(true);
+                        calibHandler.post(calibPollRunnable);
+                    }
+                }
+            };
 
     private final Runnable calibPollRunnable =
             new Runnable() {
@@ -425,14 +450,15 @@ public class ALVRActivity extends AppCompatActivity
         }
         calibAutoDismissScheduled = false;
         calibHandler.removeCallbacksAndMessages(null);
-        setCalibrationActiveNative(true);
+        calibCountdownSec = 10;
         trackingGuideOverlay.setVisibility(View.VISIBLE);
-        calibHandler.post(calibPollRunnable);
+        calibHandler.post(calibCountdownRunnable);
     }
 
     private void stopCalibrationGuide() {
         calibHandler.removeCallbacksAndMessages(null);
         calibAutoDismissScheduled = false;
+        calibCountdownSec = 0;
         if (trackingGuideOverlay != null) {
             trackingGuideOverlay.setVisibility(View.GONE);
         }
