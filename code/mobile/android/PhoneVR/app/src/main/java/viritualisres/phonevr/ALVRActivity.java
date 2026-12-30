@@ -194,8 +194,8 @@ public class ALVRActivity extends AppCompatActivity
     protected void onPause() {
         super.onPause();
         Log.d(TAG, "Pausing ALVR Activity");
-        pauseNative();
         glView.onPause();
+        pauseNative();
         bMonitor.stopMonitoring(this);
     }
 
@@ -211,8 +211,8 @@ public class ALVRActivity extends AppCompatActivity
             return;
         }
 
-        glView.onResume();
         resumeNative();
+        glView.onResume();
         bMonitor.startMonitoring(this);
     }
 

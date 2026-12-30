@@ -80,7 +80,9 @@ static const char *GlErrorString(GLenum error) {
         error("GL error on %s:%d : %s", file, line, GlErrorString(error));
         error = glGetError();
     }
+#ifdef _DEBUG
     abort();
+#endif
 }
 
 #define GL(func)                                                                                   \

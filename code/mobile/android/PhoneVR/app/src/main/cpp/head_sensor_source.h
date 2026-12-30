@@ -124,10 +124,15 @@ private:
             logi("could not create sensor event queue");
             return;
         }
+        int gyroMinDelay = ASensor_getMinDelay(gyro);
+        int accelMinDelay = ASensor_getMinDelay(accel);
+        int gyroRateUs = (gyroMinDelay > 0) ? (gyroMinDelay < 2000 ? 2000 : gyroMinDelay) : rateUs_;
+        int accelRateUs = (accelMinDelay > 0) ? (accelMinDelay < 2000 ? 2000 : accelMinDelay) : rateUs_;
+        logi("sensor rates (us): gyro=%.0f accel=%.0f", gyroRateUs, accelRateUs);
         ASensorEventQueue_enableSensor(queue, gyro);
-        ASensorEventQueue_setEventRate(queue, gyro, rateUs_);
+        ASensorEventQueue_setEventRate(queue, gyro, gyroRateUs);
         ASensorEventQueue_enableSensor(queue, accel);
-        ASensorEventQueue_setEventRate(queue, accel, rateUs_);
+        ASensorEventQueue_setEventRate(queue, accel, accelRateUs);
 
         mapKnown_ = false;
         flipCount_ = 0;
