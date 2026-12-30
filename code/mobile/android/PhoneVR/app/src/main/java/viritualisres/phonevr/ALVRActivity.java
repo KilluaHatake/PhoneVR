@@ -25,7 +25,6 @@ import android.view.MenuInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
@@ -56,8 +55,8 @@ public class ALVRActivity extends AppCompatActivity
     private TextView trackingGuideTitleRight;
     private TextView trackingGuideStatusLeft;
     private TextView trackingGuideStatusRight;
-    private Button trackingGuideActionLeft;
-    private Button trackingGuideActionRight;
+    private View trackingGuideCardLeft;
+    private View trackingGuideCardRight;
     private final Handler calibHandler = new Handler(Looper.getMainLooper());
     private boolean calibAutoDismissScheduled = false;
     private boolean gyroBiasSavedThisSession = false;
@@ -100,6 +99,7 @@ public class ALVRActivity extends AppCompatActivity
                         if (seatedMode) {
                             boolean yawDone = yawSpan >= 60f;
                             boolean nodDone = lookedDown && lookedUp;
+                            allDone = biasReady && (!arEnabled || arTracking) && yawDone && nodDone;
                             text =
                                     (biasReady ? "[✓]" : "[ ]")
                                             + " Hold still briefly (gyro bias)\n"
@@ -111,13 +111,19 @@ public class ALVRActivity extends AppCompatActivity
                                             + String.format(
                                                     " Look left & right (%.0f / 60 deg)\n", yawSpan)
                                             + (nodDone ? "[✓]" : "[ ]")
-                                            + " Nod slightly up & down\n"
-                                            + "Height locked | Recenters when done\n"
-                                            + "(Vol +/- or tap to skip)";
-                            allDone = biasReady && (!arEnabled || arTracking) && yawDone && nodDone;
+                                            + " Nod up & down\n"
+                                            + (allDone
+                                                    ? "Done! Closing..."
+                                                    : "Vol +/- or tap to close");
                         } else {
                             boolean yawDone = yawSpan >= 90f;
                             boolean floorDone = lookedDown && (!arEnabled || floorFound);
+                            allDone =
+                                    biasReady
+                                            && (!arEnabled || arTracking)
+                                            && yawDone
+                                            && floorDone
+                                            && lookedUp;
                             text =
                                     (biasReady ? "[✓]" : "[ ]")
                                             + " Hold still briefly (gyro bias)\n"
@@ -137,22 +143,13 @@ public class ALVRActivity extends AppCompatActivity
                                                             surfaces, area)
                                                     : " Look down at floor\n")
                                             + (lookedUp ? "[✓]" : "[ ]")
-                                            + " Look up toward ceiling\n"
-                                            + "(Vol +/- or tap to skip)";
-                            allDone =
-                                    biasReady
-                                            && (!arEnabled || arTracking)
-                                            && yawDone
-                                            && floorDone
-                                            && lookedUp;
+                                            + " Look up at ceiling\n"
+                                            + (allDone
+                                                    ? "Done! Closing..."
+                                                    : "Vol +/- or tap to close");
                         }
                         trackingGuideStatusLeft.setText(text);
                         trackingGuideStatusRight.setText(text);
-
-                        boolean readyToFinish = biasReady && (!arEnabled || arTracking);
-                        String actionLabel = readyToFinish ? "Done" : "Skip";
-                        trackingGuideActionLeft.setText(actionLabel);
-                        trackingGuideActionRight.setText(actionLabel);
 
                         if (allDone && !calibAutoDismissScheduled) {
                             calibAutoDismissScheduled = true;
@@ -325,11 +322,11 @@ public class ALVRActivity extends AppCompatActivity
         trackingGuideTitleRight.setText(guideTitle);
         trackingGuideStatusLeft = findViewById(R.id.tracking_guide_status_left);
         trackingGuideStatusRight = findViewById(R.id.tracking_guide_status_right);
-        trackingGuideActionLeft = findViewById(R.id.tracking_guide_action_left);
-        trackingGuideActionRight = findViewById(R.id.tracking_guide_action_right);
-        trackingGuideActionLeft.setOnClickListener(v -> stopCalibrationGuide());
-        trackingGuideActionRight.setOnClickListener(v -> stopCalibrationGuide());
-        if (this.arcoreEnabled) {
+        trackingGuideCardLeft = findViewById(R.id.tracking_guide_card_left);
+        trackingGuideCardRight = findViewById(R.id.tracking_guide_card_right);
+        trackingGuideCardLeft.setOnClickListener(v -> stopCalibrationGuide());
+        trackingGuideCardRight.setOnClickListener(v -> stopCalibrationGuide());
+        if (this.arcoreEnabled && !appSettings.getBoolean("tracking_calibrated", false)) {
             startCalibrationGuide();
         }
     }
@@ -439,6 +436,10 @@ public class ALVRActivity extends AppCompatActivity
         if (trackingGuideOverlay != null) {
             trackingGuideOverlay.setVisibility(View.GONE);
         }
+        getSharedPreferences(SettingsActivity.PREFS, MODE_PRIVATE)
+                .edit()
+                .putBoolean("tracking_calibrated", true)
+                .apply();
         setCalibrationActiveNative(false);
     }
 
