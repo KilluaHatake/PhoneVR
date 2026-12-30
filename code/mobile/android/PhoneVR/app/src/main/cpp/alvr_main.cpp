@@ -148,7 +148,9 @@ constexpr bool ARCORE_USE_POSITION = true;
 // Slowly pull Cardboard's drifting orientation toward ARCore's (complementary filter).
 constexpr bool ARCORE_USE_ORIENTATION_CORRECTION = true;
 // How fast the correction follows ARCore. Larger = slower and smoother.
-constexpr float ARCORE_CORRECTION_TIME_CONSTANT_S = 3.0f;
+constexpr float ARCORE_CORRECTION_TIME_CONSTANT_S = 6.0f;
+// Freeze ARCore yaw correction while turning faster than this (deg/s) so camera latency never tugs the view.
+constexpr double ARCORE_MAX_YAW_CORRECTION_GYRO_DPS = 15.0;
 // A sample is ignored as a bad measurement when it disagrees with the orientation we are
 // currently showing (Cardboard plus the correction) by more than this. How much drift Cardboard
 // has built up in total does not matter, only the disagreement left after the correction.
@@ -773,6 +775,10 @@ static void updateARCoreTracking() {
     }
 
     ArStatus status = ArSession_update(CTX.arSession, CTX.arFrame);
+    int64_t cameraTimestampNs = 0;
+    if (status == AR_SUCCESS) {
+        ArFrame_getTimestamp(CTX.arSession, CTX.arFrame, &cameraTimestampNs);
+    }
     if (status == AR_SUCCESS && PASSTHROUGH_ENABLED) {
         // Where the corners of the screen are in the camera texture. The mapping is a plain
         // rotate/flip/crop, so the four corners are enough to look up any point.
@@ -799,8 +805,6 @@ static void updateARCoreTracking() {
             CTX.cameraUv[i][0] = uv[2 * i];
             CTX.cameraUv[i][1] = uv[2 * i + 1];
         }
-        int64_t cameraTimestampNs = 0;
-        ArFrame_getTimestamp(CTX.arSession, CTX.arFrame, &cameraTimestampNs);
         // The timestamp is 0 while ARCore has no camera image yet.
         CTX.cameraFrameValid = cameraTimestampNs != 0;
     }
@@ -906,8 +910,10 @@ static void updateARCoreTracking() {
     headY += ARCORE_HEIGHT_OFFSET_M;
 
     // How far apart are Cardboard and ARCore right now?
-    AlvrQuat cardboardOrientation =
-        cardboardOrientationAt(nowNs + ESTIMATED_PREDICTION_OFFSET_NS);
+    uint64_t matchTsNs = (cameraTimestampNs > 0)
+                             ? (uint64_t) cameraTimestampNs
+                             : (nowNs > 50000000ULL ? nowNs - 50000000ULL : nowNs);
+    AlvrQuat cardboardOrientation = cardboardOrientationAt(matchTsNs);
     AlvrQuat arcoreOrientation = normalizeQuat(AlvrQuat{raw[0], raw[1], raw[2], raw[3]});
     AlvrQuat arcoreInCardboard =
         normalizeQuat(quatMultiply(arcoreOrientation, quatInverse(ARCORE_TO_CARDBOARD)));
@@ -1049,37 +1055,48 @@ static void updateARCoreTracking() {
         CTX.arPositionValid = true;
 
         // How much ARCore disagrees with the yaw being applied right now.
+        double gyroDps[3] = {0.0, 0.0, 0.0};
+        CTX.headFilter.getGyroRateDps(gyroDps);
+        double headSpeedDps = std::sqrt(gyroDps[0] * gyroDps[0] + gyroDps[1] * gyroDps[1] +
+                                        gyroDps[2] * gyroDps[2]);
         float residualRad = wrapRad(measuredYawRad - CTX.yawCorrectionRad);
         residualDeg = std::abs(residualRad) * 180.0f / (float) M_PI;
 
-        bool agrees = residualDeg < ARCORE_MAX_RESIDUAL_DEG;
-        if (agrees) {
-            CTX.disagreeSinceNs = 0;
-        } else if (CTX.disagreeSinceNs == 0) {
-            CTX.disagreeSinceNs = nowNs;
-        }
-        uint64_t reacquireAfterNs = (uint64_t) (ARCORE_REACQUIRE_AFTER_S * 1e9f);
-        reacquiring = !agrees && (nowNs - CTX.disagreeSinceNs) >= reacquireAfterNs;
-        accepted = agrees || reacquiring;
+        if (headSpeedDps >= ARCORE_MAX_YAW_CORRECTION_GYRO_DPS) {
+            // Freeze yaw correction while turning so ARCore camera latency cannot tug the view.
+            CTX.lastCorrectionNs = nowNs;
+            accepted = false;
+            reacquiring = false;
+        } else {
+            bool agrees = residualDeg < ARCORE_MAX_RESIDUAL_DEG;
+            if (agrees) {
+                CTX.disagreeSinceNs = 0;
+            } else if (CTX.disagreeSinceNs == 0) {
+                CTX.disagreeSinceNs = nowNs;
+            }
+            uint64_t reacquireAfterNs = (uint64_t) (ARCORE_REACQUIRE_AFTER_S * 1e9f);
+            reacquiring = !agrees && (nowNs - CTX.disagreeSinceNs) >= reacquireAfterNs;
+            accepted = agrees || reacquiring;
 
-        if (accepted) {
-            if (CTX.lastCorrectionNs == 0) {
+            if (accepted) {
+                if (CTX.lastCorrectionNs == 0) {
+                    CTX.lastCorrectionNs = nowNs;
+                }
+                uint64_t deltaNs = nowNs - CTX.lastCorrectionNs;
+                // Protect against an unexpectedly large gap (pause, debugger, lifecycle change).
+                if (deltaNs > 0 && deltaNs < ARCORE_MAX_CORRECTION_GAP_NS) {
+                    float dt = (float) deltaNs * 1e-9f;
+                    float timeConstant = agrees ? ARCORE_CORRECTION_TIME_CONSTANT_S
+                                                : ARCORE_REACQUIRE_TIME_CONSTANT_S;
+                    // Time-based gain, so the result doesn't depend on the frame rate.
+                    float gain = 1.0f - std::exp(-dt / timeConstant);
+                    CTX.yawCorrectionRad = wrapRad(CTX.yawCorrectionRad + residualRad * gain);
+                }
+                CTX.lastCorrectionNs = nowNs;
+            } else {
+                // Don't let a transient mismatch pull the correction toward a bad measurement.
                 CTX.lastCorrectionNs = nowNs;
             }
-            uint64_t deltaNs = nowNs - CTX.lastCorrectionNs;
-            // Protect against an unexpectedly large gap (pause, debugger, lifecycle change).
-            if (deltaNs > 0 && deltaNs < ARCORE_MAX_CORRECTION_GAP_NS) {
-                float dt = (float) deltaNs * 1e-9f;
-                float timeConstant =
-                    agrees ? ARCORE_CORRECTION_TIME_CONSTANT_S : ARCORE_REACQUIRE_TIME_CONSTANT_S;
-                // Time-based gain, so the result doesn't depend on the frame rate.
-                float gain = 1.0f - std::exp(-dt / timeConstant);
-                CTX.yawCorrectionRad = wrapRad(CTX.yawCorrectionRad + residualRad * gain);
-            }
-            CTX.lastCorrectionNs = nowNs;
-        } else {
-            // Don't let a transient mismatch pull the correction toward a bad measurement.
-            CTX.lastCorrectionNs = nowNs;
         }
 
         correctionDeg = CTX.yawCorrectionRad * 180.0f / (float) M_PI;

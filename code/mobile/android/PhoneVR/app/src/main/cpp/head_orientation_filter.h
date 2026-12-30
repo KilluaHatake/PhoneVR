@@ -37,7 +37,7 @@ public:
         double accelTolerance = 3.0;   // m/s^2 away from g at which the accelerometer weight is 0
 
         // Stillness-based gyro bias
-        int biasWindowSamples = 100;   // ~0.5 s at 200 Hz
+        int biasWindowSamples = 200;   // ~0.4-0.5 s at 400-500 Hz
         double stillGyroStdDps = 0.6;  // max gyro std-dev inside the window to count as still
         double stillAccelStd = 0.12;   // max std-dev of |accel| (m/s^2)
         double stillAccelMeanTol = 0.4;// max | mean|accel| - g | (m/s^2)
@@ -117,6 +117,13 @@ public:
         double nz = qz_ + h * (qw_ * wz + qx_ * wy - qy_ * wx);
         double inv = 1.0 / std::sqrt(nw * nw + nx * nx + ny * ny + nz * nz);
         qw_ = nw * inv; qx_ = nx * inv; qy_ = ny * inv; qz_ = nz * inv;
+
+        if (histCount_ == 0 || (timestampNs - lastHistTs_) >= 4000000LL) {
+            hist_[histHead_] = {timestampNs, {qw_, qx_, qy_, qz_}};
+            histHead_ = (histHead_ + 1) % kHistSize;
+            histCount_ = std::min(histCount_ + 1, kHistSize);
+            lastHistTs_ = timestampNs;
+        }
     }
 
     bool ready() const {
@@ -128,15 +135,46 @@ public:
     // extrapolated from the last gyro sample with the current angular velocity.
     Quatd orientationAt(int64_t timestampNs) const {
         std::lock_guard<std::mutex> lock(m_);
-        double dt = std::clamp((double) (timestampNs - lastTs_) * 1e-9, 0.0, cfg_.maxPredictionSec);
         double w[4] = {qw_, qx_, qy_, qz_};
-        double speed = std::sqrt(rateX_ * rateX_ + rateY_ * rateY_ + rateZ_ * rateZ_);
-        if (dt > 0.0 && speed > 1e-6) {
-            double half = 0.5 * speed * dt, s = std::sin(half) / speed, c = std::cos(half);
-            double dw = c, dx = rateX_ * s, dy = rateY_ * s, dz = rateZ_ * s;
-            double r[4];
-            mul(w, dw, dx, dy, dz, r);
-            for (int i = 0; i < 4; i++) w[i] = r[i];
+        if (timestampNs < lastTs_ && histCount_ > 0) {
+            int newest = (histHead_ - 1 + kHistSize) % kHistSize;
+            int idxNew = newest;
+            int idxOld = newest;
+            for (int k = 0; k < histCount_; k++) {
+                int idx = (newest - k + kHistSize) % kHistSize;
+                if (hist_[idx].ts <= timestampNs) {
+                    idxOld = idx;
+                    break;
+                }
+                idxNew = idx;
+                idxOld = idx;
+            }
+            const HistSample &a = hist_[idxOld];
+            const HistSample &b = hist_[idxNew];
+            if (idxOld == idxNew || b.ts <= a.ts) {
+                for (int i = 0; i < 4; i++) w[i] = a.q[i];
+            } else {
+                double t = std::clamp((double) (timestampNs - a.ts) / (double) (b.ts - a.ts), 0.0, 1.0);
+                double dot = a.q[0] * b.q[0] + a.q[1] * b.q[1] + a.q[2] * b.q[2] + a.q[3] * b.q[3];
+                double sign = dot < 0.0 ? -1.0 : 1.0;
+                double normSq = 0.0;
+                for (int i = 0; i < 4; i++) {
+                    w[i] = a.q[i] + (sign * b.q[i] - a.q[i]) * t;
+                    normSq += w[i] * w[i];
+                }
+                double inv = normSq > 1e-12 ? 1.0 / std::sqrt(normSq) : 1.0;
+                for (int i = 0; i < 4; i++) w[i] *= inv;
+            }
+        } else {
+            double dt = std::clamp((double) (timestampNs - lastTs_) * 1e-9, 0.0, cfg_.maxPredictionSec);
+            double speed = std::sqrt(rateX_ * rateX_ + rateY_ * rateY_ + rateZ_ * rateZ_);
+            if (dt > 0.0 && speed > 1e-6) {
+                double half = 0.5 * speed * dt, s = std::sin(half) / speed, c = std::cos(half);
+                double dw = c, dx = rateX_ * s, dy = rateY_ * s, dz = rateZ_ * s;
+                double r[4];
+                mul(w, dw, dx, dy, dz, r);
+                for (int i = 0; i < 4; i++) w[i] = r[i];
+            }
         }
         double out[4];
         mul2(ow_, 0.0, oy_, 0.0, w, out);
@@ -158,6 +196,9 @@ public:
         ow_ = 1; oy_ = 0;
         eIntX_ = eIntY_ = eIntZ_ = 0;
         rateX_ = rateY_ = rateZ_ = 0;
+        histHead_ = 0;
+        histCount_ = 0;
+        lastHistTs_ = 0;
     }
 
     // rad/s. Can be saved per device and restored to skip the warm-up.
@@ -322,6 +363,12 @@ private:
     double ax_ = 0, ay_ = 0, az_ = 0;
     double eIntX_ = 0, eIntY_ = 0, eIntZ_ = 0;
     double rateX_ = 0, rateY_ = 0, rateZ_ = 0;
+    struct HistSample { int64_t ts; double q[4]; };
+    static constexpr int kHistSize = 64;
+    HistSample hist_[kHistSize] = {};
+    int histHead_ = 0;
+    int histCount_ = 0;
+    int64_t lastHistTs_ = 0;
 };
 
 }  // namespace phonevr
