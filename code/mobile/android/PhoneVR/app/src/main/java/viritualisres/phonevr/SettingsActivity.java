@@ -38,7 +38,7 @@ public class SettingsActivity extends AppCompatActivity {
 
     static final boolean DEFAULT_ARCORE_ENABLED = true;
     static final float DEFAULT_FOV_SCALE = 0.8f;
-    static final int DEFAULT_FLOOR_MODE = 2;
+    static final int DEFAULT_FLOOR_MODE = 0;
     static final boolean DEFAULT_UPSCALING_ENABLED = true;
     static final float DEFAULT_PASSTHROUGH_ZOOM = 1.0f;
     // Fraction of the eye image's height; positive moves the camera picture down.

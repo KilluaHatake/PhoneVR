@@ -221,7 +221,7 @@ constexpr int DEFAULT_DISPLAY_ROTATION = 1;
 //       ARCORE_ASSUMED_START_HEIGHT_M above the floor, and it eases toward the measured floor
 //       height instead of jumping.
 // Default; the app's Settings screen can change it (see setFloorModeNative).
-constexpr int ARCORE_HEIGHT_MODE = 2;
+constexpr int ARCORE_HEIGHT_MODE = 0;
 // Mode 2 only: assumed height above the floor at the start, before any floor has been detected.
 constexpr float ARCORE_ASSUMED_START_HEIGHT_M = 1.5f;
 // Mode 2 only: how slowly the height eases toward the measured floor. Larger = slower.
@@ -262,6 +262,11 @@ struct NativeContext {
     // Mode 2: how far above the floor ARCore's origin is, eased toward the measured value.
     float floorOffsetM = ARCORE_ASSUMED_START_HEIGHT_M;
     uint64_t lastFloorBlendNs = 0;
+    // ARCore position continuity and spike rejection (render thread only, under arMutex).
+    bool arWasTracking = false;
+    bool arOriginInitialized = false;
+    float arOriginOffset[3] = {0.f, 0.f, 0.f};
+    float arLastFilteredPos[3] = {0.f, 0.f, 0.f};
     GLuint arTexture = 0;  // GL_TEXTURE_EXTERNAL_OES: ARCore writes the camera image into it
     std::mutex arMutex;
     // Camera image for passthrough (render thread only).
@@ -495,6 +500,8 @@ AlvrPose getPose(uint64_t timestampNs) {
             for (int i = 0; i < 3; i++) {
                 pose.position[i] = CTX.arPosition[i];
             }
+        } else if (ARCORE_USE_POSITION && CTX.arcoreEnabled && CTX.heightMode == 2) {
+            pose.position[1] = ARCORE_ASSUMED_START_HEIGHT_M;
         } else if (NECK_MODEL_ENABLED && !CTX.arcoreEnabled) {
             float offset[3];
             phonevr::neckModelOffset(orientation.x, orientation.y, orientation.z, orientation.w,
@@ -632,6 +639,14 @@ static void stopARCoreSession(const char *why) {
         }
         ArSession_pause(CTX.arSession);
         CTX.arSessionRunning = false;
+        CTX.arWasTracking = false;
+        CTX.arOriginInitialized = false;
+        CTX.arOriginOffset[0] = 0.f;
+        CTX.arOriginOffset[1] = 0.f;
+        CTX.arOriginOffset[2] = 0.f;
+        CTX.arLastFilteredPos[0] = 0.f;
+        CTX.arLastFilteredPos[1] = 0.f;
+        CTX.arLastFilteredPos[2] = 0.f;
     }
     {
         std::lock_guard<std::mutex> lock(CTX.poseMutex);
@@ -777,6 +792,7 @@ static void updateARCoreTracking() {
 
     if (trackingState != AR_TRACKING_STATE_TRACKING) {
         // Not tracking: keep the last known position and correction.
+        CTX.arWasTracking = false;
         if (shouldLog) {
             lastLogNs = nowNs;
             info("ARCore: not tracking (state %d)", (int) trackingState);
@@ -858,12 +874,47 @@ static void updateARCoreTracking() {
     bool reacquiring = false;
     float correctionDeg = 0.0f;
 
+    float targetPos[3] = {raw[4], headY, raw[6]};
+    if (!CTX.arOriginInitialized) {
+        CTX.arOriginOffset[0] = targetPos[0];
+        CTX.arOriginOffset[1] = (CTX.heightMode == 0) ? targetPos[1] : 0.f;
+        CTX.arOriginOffset[2] = targetPos[2];
+        for (int i = 0; i < 3; i++) {
+            CTX.arLastFilteredPos[i] = targetPos[i] - CTX.arOriginOffset[i];
+        }
+        CTX.arOriginInitialized = true;
+        CTX.arWasTracking = true;
+    } else {
+        float candidate[3];
+        float sqDist = 0.f;
+        for (int i = 0; i < 3; i++) {
+            candidate[i] = targetPos[i] - CTX.arOriginOffset[i];
+            float d = candidate[i] - CTX.arLastFilteredPos[i];
+            sqDist += d * d;
+        }
+        float dist = std::sqrt(sqDist);
+        if (!CTX.arWasTracking || dist > 0.35f) {
+            for (int i = 0; i < 3; i++) {
+                CTX.arOriginOffset[i] = targetPos[i] - CTX.arLastFilteredPos[i];
+            }
+            info("ARCore: re-anchored position after %s (jump %.3f m)",
+                 !CTX.arWasTracking ? "tracking recovery" : "spike",
+                 dist);
+        } else if (dist >= 0.002f) {
+            float alpha = std::clamp(0.35f + dist * 4.0f, 0.35f, 0.9f);
+            for (int i = 0; i < 3; i++) {
+                CTX.arLastFilteredPos[i] += (candidate[i] - CTX.arLastFilteredPos[i]) * alpha;
+            }
+        }
+        CTX.arWasTracking = true;
+    }
+
     {
         std::lock_guard<std::mutex> poseLock(CTX.poseMutex);
 
-        CTX.arPosition[0] = raw[4];
-        CTX.arPosition[1] = headY;
-        CTX.arPosition[2] = raw[6];
+        CTX.arPosition[0] = CTX.arLastFilteredPos[0];
+        CTX.arPosition[1] = CTX.arLastFilteredPos[1];
+        CTX.arPosition[2] = CTX.arLastFilteredPos[2];
         CTX.arPositionValid = true;
 
         // How much ARCore disagrees with the yaw being applied right now.
@@ -1116,6 +1167,21 @@ Java_viritualisres_phonevr_ALVRActivity_setDisplayRotationNative(JNIEnv *, jobje
 extern "C" JNIEXPORT void JNICALL
 Java_viritualisres_phonevr_ALVRActivity_setFloorModeNative(JNIEnv *, jobject, jint mode) {
     CTX.heightMode = (mode >= 0 && mode <= 2) ? (int) mode : ARCORE_HEIGHT_MODE;
+    if (CTX.heightMode == 0) {
+        std::lock_guard<std::mutex> lock(CTX.arMutex);
+        if (CTX.arSession != nullptr && !CTX.arSessionRunning) {
+            ArConfig *arConfig = nullptr;
+            ArConfig_create(CTX.arSession, &arConfig);
+            ArConfig_setDepthMode(CTX.arSession, arConfig, AR_DEPTH_MODE_DISABLED);
+            ArConfig_setLightEstimationMode(
+                CTX.arSession, arConfig, AR_LIGHT_ESTIMATION_MODE_DISABLED);
+            ArConfig_setPlaneFindingMode(CTX.arSession, arConfig, AR_PLANE_FINDING_MODE_DISABLED);
+            ArConfig_setCloudAnchorMode(CTX.arSession, arConfig, AR_CLOUD_ANCHOR_MODE_DISABLED);
+            ArConfig_setUpdateMode(CTX.arSession, arConfig, AR_UPDATE_MODE_LATEST_CAMERA_IMAGE);
+            ArSession_configure(CTX.arSession, arConfig);
+            ArConfig_destroy(arConfig);
+        }
+    }
     info("Setting: ARCore floor/height mode %d", CTX.heightMode);
 }
 
