@@ -101,7 +101,6 @@ android {
                     cppFlags += "-D_DEBUG=1"
                 }
             }
-            defaultALVRFlavour = ""
         }
     }
     // APK file name, e.g. PhoneVR-v2.0.0-beta-ARcore-v21-release.apk
@@ -253,10 +252,11 @@ task deleteNdk(type: Delete) {
 
 task buildClientLib {
     doLast {
+        def isRelease = gradle.taskGraph.allTasks.any { it.name.contains("Release") }
         exec {
             workingDir '../ALVR'
-            if(defaultALVRFlavour.length() > 0)
-                commandLine 'cargo', 'xtask', 'build-client-lib', '--no-stdcpp', defaultALVRFlavour
+            if (isRelease)
+                commandLine 'cargo', 'xtask', 'build-client-lib', '--no-stdcpp', '--release'
             else
                 commandLine 'cargo', 'xtask', 'build-client-lib', '--no-stdcpp'
         }
